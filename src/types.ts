@@ -107,6 +107,12 @@ export interface SimulationSnapshot {
   // Relative vectors & collision geometry
   dirAToB: THREE.Vector3; // unit vector from A to B
   dirBToA: THREE.Vector3; // unit vector from B to A
+  tidalAxisA: THREE.Vector3; // unit quadrupole tidal bulge axis for A (with orbital tidal lag)
+  tidalAxisB: THREE.Vector3; // unit quadrupole tidal bulge axis for B (with orbital tidal lag)
+  tidalLagRad: number; // tidal bulge lag angle in radians from orbital torque
+  orbitalTangentDir: THREE.Vector3; // unit tangent perpendicular to dirAToB in orbital plane
+  orbitalAngularVel: number; // instantaneous |r x v| / r^2
+  coriolisCurvature: number; // signed S-curve Coriolis deflection factor for L1 stream
   distance: number; // center-to-center in Earth radii
   relSpeed: number; // sim units (1 = 7.905 km/s)
   impactPointWorld: THREE.Vector3; // contact point in world space
@@ -118,13 +124,17 @@ export interface SimulationSnapshot {
   obliquityFactor: number; // sin(impactAngle), 0..0.82
 
   // Normalized dramatic & physical phase envelopes (0..1)
-  rocheFactor: number; // ramps as separation drops from 4.8R to 2.0R
-  tidalStretch: number; // elongation amplitude along line of centers
+  rocheFactor: number; // ramps as separation drops from 4.6R to 2.0R
+  tidalStretch: number; // physically grounded quadrupole Y_2^0 amplitude (0..0.11)
   plasmaBridgeIntensity: number; // ionized atmosphere/plasma bridge intensity
   riftIntensity: number; // glowing magma rifts along tidal fault lines
+  oceanBoilFactor: number; // facing-side ocean heating, megatsunami & steam boil intensity
+  auroraIntensity: number; // magnetospheric reconnection & polar auroral curtains intensity
+  crustLiftFactor: number; // lithospheric crustal slab lift-off toward L1 (0..1)
   impactElapsed: number; // seconds since exact contact (< 0 before impact)
   impactFlash: number; // blinding flash envelope (peaks sharply right after contact)
   shockwaveAngle: number; // 0..PI+0.6 angular propagation across surfaces
+  antipodalBreakout: number; // antipodal magma eruption intensity when shock converges at PI
   vaporPlumeIntensity: number; // superheated oceanic steam & vapor plume intensity
   meltProgress: number; // 0 (intact Earth) -> 1 (fully molten mantle)
   coalescence: number; // 0 (two distinct planets) -> 1 (unified proto-planet)

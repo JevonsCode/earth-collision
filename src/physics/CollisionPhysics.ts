@@ -22,6 +22,9 @@ interface TrajectorySample {
   relSpeed: number;
   spinAngleA: number;
   spinAngleB: number;
+  omegaA: number;
+  omegaB: number;
+  omegaOrb: number;
 }
 
 function clamp(v: number, lo: number, hi: number): number {
@@ -40,25 +43,32 @@ function smootherstep(edge0: number, edge1: number, x: number): number {
 
 /**
  * Deterministic N-body two-Earth gravitational + inelastic hydro-merger trajectory solver.
- * Integrates exact Newtonian two-body equations of motion via Velocity Verlet before contact,
- * followed by angular-momentum-conserving soft-core shock coalescence after contact.
- * Supports instantaneous scrubbing to any timestamp and live parameter changes.
+ *
+ * Pre-contact (Phase I & II):
+ *   Integrates EXACT unwarped Newtonian two-body equations of motion (a = -G(M1+M2)r/|r|^3)
+ *   via Velocity Verlet on a strictly uniform physical clock rate so gravitational acceleration
+ *   (a ~ 1/r^2), curved hyperbolic inspiral, and tidal-locking spin torque (tau ~ 1/r^6) are
+ *   100% authentic.
+ *
+ * Post-contact (Phase III & IV):
+ *   C1-continuous hydrodynamic soft-core shock coalescence conserving total angular momentum,
+ *   producing an oblate fast-spinning molten synestia remnant and Keplerian debris ring.
  */
 export class CollisionPhysics {
   public params: PhysicsParams;
   public readonly totalDuration = TOTAL_DURATION;
 
   private samples: TrajectorySample[] = [];
-  private rocheStartTime = 24.0;
+  private rocheStartTime = 31.0;
   private impactTime = 44.0;
-  private postImpactTime = 63.0;
+  private postImpactTime = 64.0;
 
   private impactPointCached = new THREE.Vector3();
   private impactNormalACached = new THREE.Vector3(1, 0, 0);
   private impactNormalBCached = new THREE.Vector3(-1, 0, 0);
   private impactTangentCached = new THREE.Vector3(0, 0, 1);
-  private impactRelSpeedKms = 13.7;
-  private collisionEnergyJ = 2.8e32;
+  private impactRelSpeedKms = 11.7;
+  private collisionEnergyJ = 2.05e32;
 
   // Deterministic secondary impact flash seeds during Phase 4
   private secondaryFlashSeeds: Array<{
@@ -68,14 +78,13 @@ export class CollisionPhysics {
     maxRadius: number;
   }> = [];
 
-  constructor(initialParams: PhysicsParams = { approachSpeedKms: 8.0, impactAngleDeg: 18 }) {
+  constructor(initialParams: PhysicsParams = { approachSpeedKms: 3.5, impactAngleDeg: 22 }) {
     this.params = { ...initialParams };
     this.initSecondaryFlashSeeds();
     this.rebuildTrajectory();
   }
 
   private initSecondaryFlashSeeds(): void {
-    // Pseudo-random deterministic debris re-impacts in Phase 4
     let seed = 133742;
     const rand = () => {
       seed = (seed * 1664525 + 1013904223) >>> 0;
@@ -83,11 +92,10 @@ export class CollisionPhysics {
     };
 
     this.secondaryFlashSeeds = [];
-    for (let i = 0; i < 24; i++) {
-      const t = 62.5 + rand() * 31.0;
+    for (let i = 0; i < 28; i++) {
+      const t = 63.0 + rand() * 30.5;
       const lon = rand() * Math.PI * 2;
-      // Bias slightly toward equatorial accretion plane
-      const lat = (rand() - 0.5) * Math.PI * 0.55;
+      const lat = (rand() - 0.5) * Math.PI * 0.52;
       const dir = new THREE.Vector3(
         Math.cos(lat) * Math.cos(lon),
         Math.sin(lat),
@@ -95,9 +103,9 @@ export class CollisionPhysics {
       ).normalize();
       this.secondaryFlashSeeds.push({
         time: t,
-        duration: 1.4 + rand() * 1.6,
+        duration: 1.3 + rand() * 1.5,
         dir,
-        maxRadius: 0.14 + rand() * 0.16
+        maxRadius: 0.13 + rand() * 0.15
       });
     }
   }
@@ -119,34 +127,30 @@ export class CollisionPhysics {
     return this.postImpactTime;
   }
 
-  /**
-   * Computes a high-resolution Velocity Verlet trajectory in physical units, then maps
-   * physical time smoothly onto the 95-second cinematic timeline so all 4 phases shine
-   * while preserving genuine gravitational acceleration and orbital curvature.
-   */
   public rebuildTrajectory(): void {
     const vInfSim = this.params.approachSpeedKms / V_SIM_TO_KMS;
     const angleRad = THREE.MathUtils.degToRad(clamp(this.params.impactAngleDeg, 0, 55));
 
-    // Exact hyperbolic two-body mechanics:
-    // Reduced mass mu = 0.5, total mass M = 2.0, G = 1.0, R = 1.0
-    // At contact (r = 2.0): v_contact = sqrt(v_inf^2 + 2*G*M / 2.0) = sqrt(v_inf^2 + 2.0)
+    // Exact Newtonian two-body mechanics:
+    // G = 1, M1 = M2 = 1 -> M_tot = 2.0, R_earth = 1.0
+    // Vis-viva: v^2 = v_inf^2 + 2*G*M_tot / r = v_inf^2 + 4 / r
+    // At exact contact (r = 2.0): v_contact = sqrt(v_inf^2 + 2.0)
     const vContact = Math.sqrt(vInfSim * vInfSim + 2.0);
-    const L = 2.0 * vContact * Math.sin(angleRad); // specific angular momentum |r x v|
+    // Specific orbital angular momentum L = |r x v| = r_contact * v_contact * sin(impactAngle)
+    const L = 2.0 * vContact * Math.sin(angleRad);
 
-    // Start far apart in deep space (20 Earth radii ≈ 127,420 km)
-    const r0 = 20.0;
+    // Massive deep-space initial separation (13.5 R_earth ≈ 86,000 km)
+    // Ensures huge gravitational velocity surge (v_contact / v_0 > 2x) and visible orbital inspiral curvature!
+    const r0 = 13.5;
     const v0 = Math.sqrt(vInfSim * vInfSim + 4.0 / r0);
     const vTangential = Math.min(L / r0, v0 * 0.92);
     const vRadial = -Math.sqrt(Math.max(0.01, v0 * v0 - vTangential * vTangential));
 
-    // Place orbital trajectory in XZ plane with a gentle visual orientation
-    // so both Earths sweep dramatically across the sunlight and Milky Way.
+    // Relative vector relPos = posA - posB starts at (-r0, 0, 0).
+    // relVel = (+|vRad|, 0, +vTan) gives CCW angular momentum around +Y.
     const relPos = new THREE.Vector3(-r0, 0, 0);
-    // Relative velocity: radial inward (+X) and tangential (+Z)
     const relVel = new THREE.Vector3(-vRadial, 0, vTangential);
 
-    // Pre-integrate raw physical states via Velocity Verlet
     interface RawState {
       tPhys: number;
       relPos: THREE.Vector3;
@@ -155,25 +159,27 @@ export class CollisionPhysics {
       speed: number;
       spinA: number;
       spinB: number;
+      omegaA: number;
+      omegaB: number;
+      omegaOrb: number;
     }
 
     const raw: RawState[] = [];
-    const dt = 0.005; // fine Verlet step
+    const dt = 0.004; // ultra-fine Velocity Verlet time step
     let tPhys = 0;
     let hasContacted = false;
     let tPhysContact = -1;
     let tPhysRoche = -1;
     let contactElapsedPhys = 0;
 
-    // Spin rates (Earth A and Earth B rotate gently during approach, then spin up on oblique merger)
-    let spinA = 0.25;
-    let spinB = 2.4;
-    let omegaA = 0.22;
-    let omegaB = 0.26;
+    // Diurnal spin angles & rates (subject to 1/r^6 viscoelastic tidal-locking torque!)
+    let spinA = 0.35;
+    let spinB = 2.55;
+    let omegaA = 0.24;
+    let omegaB = 0.29;
 
     const obliquity = Math.sin(angleRad);
 
-    // Compute Newtonian / soft-core merged acceleration for relative vector
     const computeAccel = (
       p: THREE.Vector3,
       v: THREE.Vector3,
@@ -189,15 +195,13 @@ export class CollisionPhysics {
         return new THREE.Vector3(p.x * invR3, p.y * invR3, p.z * invR3);
       }
 
-      // Hydrodynamic + gravitational soft-core coalescence
-      // Uniform-sphere softened self-gravity transitions smoothly across r = 2 -> 0
-      const eps = 0.82;
+      // Post-contact hydrodynamic soft-core coalescence conserving angular momentum
+      const eps = 0.80;
       const denom = Math.pow(r2 + eps * eps, 1.5);
-      const ax = (-2.35 * p.x) / denom;
-      const ay = (-2.35 * p.y) / denom;
-      const az = (-2.35 * p.z) / denom;
+      const ax = (-2.42 * p.x) / denom;
+      const ay = (-2.42 * p.y) / denom;
+      const az = (-2.42 * p.z) / denom;
 
-      // Decompose velocity into radial and tangential components for physical shock dissipation
       const rSafe = Math.max(r, 0.0001);
       const rHatX = p.x / rSafe;
       const rHatY = p.y / rSafe;
@@ -209,15 +213,12 @@ export class CollisionPhysics {
       const vTanZ = v.z - vRad * rHatZ;
 
       const overlap = clamp(2.05 - r, 0, 2.05) / 2.05;
-      // Stronger damping as cores interpenetrate and as post-impact merger progresses
-      const mergeRamp = smoothstep(0.0, 3.8, postElapsed);
+      const mergeRamp = smoothstep(0.0, 3.6, postElapsed);
 
-      // Head-on impacts shock-damp immediately; grazing impacts shear past briefly before coalescing
-      const radialDamp = 0.95 + 2.4 * overlap + 1.8 * mergeRamp;
-      const shearDamp = (0.35 + (1.0 - obliquity) * 1.45) * (0.4 + 0.9 * overlap) + 1.4 * mergeRamp;
-
-      // Extra gentle centering pull late in merger so the molten proto-planet settles into origin
-      const settleK = 1.6 * smoothstep(2.2, 5.5, postElapsed);
+      const radialDamp = 0.92 + 2.45 * overlap + 1.85 * mergeRamp;
+      const shearDamp =
+        (0.32 + (1.0 - obliquity) * 1.48) * (0.4 + 0.9 * overlap) + 1.45 * mergeRamp;
+      const settleK = 1.65 * smoothstep(2.1, 5.2, postElapsed);
 
       return new THREE.Vector3(
         ax - radialDamp * vRad * rHatX - shearDamp * vTanX - settleK * p.x,
@@ -228,27 +229,31 @@ export class CollisionPhysics {
 
     let acc = computeAccel(relPos, relVel, false, 0);
 
-    // Integrate until we have ample post-impact evolution (~7.5 phys units after contact)
-    const maxSteps = 22000;
+    const maxSteps = 28000;
     for (let step = 0; step < maxSteps; step++) {
-      const dist = relPos.length();
+      const r2 = relPos.lengthSq();
+      const dist = Math.sqrt(r2);
       const speed = relVel.length();
 
-      if (tPhysRoche < 0 && dist <= 4.8) {
+      // Instantaneous orbital angular velocity around +Y: (relPos x relVel).y / r^2
+      const Lz = relPos.z * relVel.x - relPos.x * relVel.z;
+      const omegaOrb = Lz / Math.max(3.6, r2);
+
+      // Phase II Roche/tidal disruption threshold begins as worlds cross ~4.6 R_earth
+      if (tPhysRoche < 0 && dist <= 4.6) {
         tPhysRoche = tPhys;
       }
+
       if (!hasContacted && dist <= 2.0) {
         hasContacted = true;
         tPhysContact = tPhys;
 
-        // Cache exact contact geometry for shockwave & ejecta orientation
-        const dirAToB = relPos.clone().negate().normalize(); // posB - posA = -relPos
-        // wait: posA = +0.5*relPos, posB = -0.5*relPos -> posB - posA = -relPos!
+        // posA = +0.5*relPos, posB = -0.5*relPos -> dirAToB = normalize(posB - posA) = -normalize(relPos)
+        const dirAToB = relPos.clone().negate().normalize();
         this.impactNormalACached.copy(dirAToB);
         this.impactNormalBCached.copy(dirAToB).negate();
-        this.impactPointCached.set(0, 0, 0); // equal masses -> contact point is COM origin!
+        this.impactPointCached.set(0, 0, 0);
 
-        // Relative velocity of B wrt A is -relVel; tangent is projection orthogonal to normal
         const relVelB = relVel.clone().negate();
         const proj = relVelB.dot(dirAToB);
         const tangent = relVelB.clone().addScaledVector(dirAToB, -proj);
@@ -259,7 +264,7 @@ export class CollisionPhysics {
         }
         this.impactTangentCached.copy(tangent);
         this.impactRelSpeedKms = speed * V_SIM_TO_KMS;
-        // Total kinetic energy in COM frame: 0.5 * (M/2) * v_rel^2
+        // Center-of-mass collision kinetic energy: E_k = 0.5 * mu * v_rel^2 = 0.25 * M_earth * v_rel^2
         const vMs = this.impactRelSpeedKms * 1000;
         this.collisionEnergyJ = 0.25 * EARTH_MASS_KG * vMs * vMs;
       }
@@ -271,15 +276,24 @@ export class CollisionPhysics {
         dist,
         speed,
         spinA,
-        spinB
+        spinB,
+        omegaA,
+        omegaB,
+        omegaOrb
       });
 
-      if (hasContacted) {
+      if (!hasContacted) {
+        // Viscoelastic quadrupole tidal-locking torque: tau ~ (omegaOrb - omegaSpin) / r^6
+        const invR6 = Math.pow(2.0 / Math.max(2.0, dist), 6.0);
+        const tidalCoupling = 0.85 * invR6;
+        omegaA += (omegaOrb - omegaA) * tidalCoupling * dt;
+        omegaB += (omegaOrb - omegaB) * tidalCoupling * dt;
+      } else {
         contactElapsedPhys = tPhys - tPhysContact;
-        // Spin up merged body according to oblique angular momentum transfer
-        const targetOmega = 0.28 + obliquity * 1.55;
-        omegaA += (targetOmega - omegaA) * dt * 1.4;
-        omegaB += (targetOmega - omegaB) * dt * 1.4;
+        // Spin up coalescing synestia remnant proportionally to orbital angular momentum
+        const targetOmega = 0.30 + obliquity * 1.65;
+        omegaA += (targetOmega - omegaA) * dt * 1.45;
+        omegaB += (targetOmega - omegaB) * dt * 1.45;
         if (contactElapsedPhys >= 7.2) {
           break;
         }
@@ -300,54 +314,45 @@ export class CollisionPhysics {
       tPhysContact = tPhys * 0.5;
     }
     if (tPhysRoche < 0) {
-      tPhysRoche = tPhysContact * 0.7;
+      tPhysRoche = tPhysContact * 0.72;
     }
     const tPhysEnd = raw[raw.length - 1].tPhys;
 
-    // Now map physical time onto our 95-second cinematic timeline smoothly (C1 monotonic spline)
-    // Faster approach speeds slightly pull impact earlier (39s..46s) for authentic tactile feedback
-    const speedNorm = clamp((this.params.approachSpeedKms - 2) / 22, 0, 1);
+    // --- Pure Unwarped Physical Time Pre-Impact + C1 Smooth Post-Impact Mapping ---
+    // Faster approach velocities bring contact slightly earlier (46s -> 39.5s) for authentic tactile feedback
+    const speedNorm = clamp((this.params.approachSpeedKms - 1.0) / 23.0, 0, 1);
     this.impactTime = THREE.MathUtils.lerp(46.0, 39.5, speedNorm);
-    this.rocheStartTime = this.impactTime - 19.0;
-    this.postImpactTime = this.impactTime + 19.5;
+    // Exact physical timestamp of Roche onset (4.6 R) under uniform pre-impact physical clock!
+    // ZERO artificial braking during Phase II -> planets accelerate monotonically into a terrifying 1/r^2 plunge!
+    this.rocheStartTime = this.impactTime * clamp(tPhysRoche / Math.max(1e-5, tPhysContact), 0.55, 0.85);
+    this.postImpactTime = this.impactTime + 20.0;
 
-    // Build piecewise C1 monotonic mapping from simTime [0, TOTAL_DURATION] -> tPhys [0, tPhysEnd]
-    // Knot points:
-    //   simTime = 0             -> tPhys = 0
-    //   simTime = rocheStart    -> tPhys = tPhysRoche
-    //   simTime = impactTime    -> tPhys = tPhysContact
-    //   simTime = postImpact    -> tPhys = tPhysContact + 2.8
-    //   simTime = TOTAL_DURATION -> tPhys = tPhysEnd
-    const tPhysPost = Math.min(tPhysEnd - 1.0, tPhysContact + 2.8);
+    const preSlope = tPhysContact / this.impactTime;
+    const tPhysPost = Math.min(tPhysEnd - 1.2, tPhysContact + 3.0);
 
-    const knotsS = [0, this.rocheStartTime, this.impactTime, this.postImpactTime, TOTAL_DURATION];
-    const knotsP = [0, tPhysRoche, tPhysContact, tPhysPost, tPhysEnd];
-
-    // Monotone cubic Hermite (Fritsch-Carlson) slopes so velocity never jerks at phase transitions
-    const secants: number[] = [];
-    for (let i = 0; i < knotsS.length - 1; i++) {
-      secants.push((knotsP[i + 1] - knotsP[i]) / (knotsS[i + 1] - knotsS[i]));
-    }
-    const tangents: number[] = new Array(knotsS.length).fill(0);
-    tangents[0] = secants[0];
-    tangents[knotsS.length - 1] = secants[secants.length - 1];
-    for (let i = 1; i < knotsS.length - 1; i++) {
-      // Harmonic mean keeps mapping strictly monotonic and C1 smooth
-      tangents[i] = (2 * secants[i - 1] * secants[i]) / (secants[i - 1] + secants[i]);
-    }
+    // Post-impact C1 Hermite spline on [impactTime, postImpactTime, TOTAL_DURATION]
+    const postKnotsS = [this.impactTime, this.postImpactTime, TOTAL_DURATION];
+    const postKnotsP = [tPhysContact, tPhysPost, tPhysEnd];
+    const postSec0 = (postKnotsP[1] - postKnotsP[0]) / (postKnotsS[1] - postKnotsS[0]);
+    const postSec1 = (postKnotsP[2] - postKnotsP[1]) / (postKnotsS[2] - postKnotsS[1]);
+    // Match exact entry slope (capped so post-impact Hermite stays strictly monotonic!)
+    const postTan0 = Math.min(preSlope, postSec0 * 2.2);
+    const postTan1 = (2 * postSec0 * postSec1) / Math.max(1e-6, postSec0 + postSec1);
+    const postTan2 = postSec1;
+    const postTans = [postTan0, postTan1, postTan2];
 
     const evalPhysTime = (s: number): number => {
       if (s <= 0) return 0;
       if (s >= TOTAL_DURATION) return tPhysEnd;
-      let seg = 0;
-      for (let i = 0; i < knotsS.length - 1; i++) {
-        if (s >= knotsS[i] && s <= knotsS[i + 1]) {
-          seg = i;
-          break;
-        }
+
+      // Pure 100% linear Newtonian clock before contact!
+      if (s <= this.impactTime) {
+        return preSlope * s;
       }
-      const h = knotsS[seg + 1] - knotsS[seg];
-      const u = (s - knotsS[seg]) / h;
+
+      const seg = s <= this.postImpactTime ? 0 : 1;
+      const h = postKnotsS[seg + 1] - postKnotsS[seg];
+      const u = (s - postKnotsS[seg]) / h;
       const u2 = u * u;
       const u3 = u2 * u;
       const h00 = 2 * u3 - 3 * u2 + 1;
@@ -355,15 +360,15 @@ export class CollisionPhysics {
       const h01 = -2 * u3 + 3 * u2;
       const h11 = u3 - u2;
       return (
-        h00 * knotsP[seg] +
-        h10 * h * tangents[seg] +
-        h01 * knotsP[seg + 1] +
-        h11 * h * tangents[seg + 1]
+        h00 * postKnotsP[seg] +
+        h10 * h * postTans[seg] +
+        h01 * postKnotsP[seg + 1] +
+        h11 * h * postTans[seg + 1]
       );
     };
 
-    // Sample uniform simTime lookup table (2400 samples -> ~0.04s resolution, interpolated linearly)
-    const sampleCount = 2400;
+    // High-resolution uniform lookup table (3000 samples -> ~0.031s resolution)
+    const sampleCount = 3000;
     this.samples = new Array(sampleCount);
     let rawIdx = 0;
 
@@ -382,22 +387,20 @@ export class CollisionPhysics {
       const rp = a.relPos.clone().lerp(b.relPos, frac);
       const rv = a.relVel.clone().lerp(b.relVel, frac);
 
-      const posA = rp.clone().multiplyScalar(0.5);
-      const posB = rp.clone().multiplyScalar(-0.5);
-      const velA = rv.clone().multiplyScalar(0.5);
-      const velB = rv.clone().multiplyScalar(-0.5);
-
       this.samples[i] = {
         simTime,
         physTime: targetPhys,
-        posA,
-        posB,
-        velA,
-        velB,
+        posA: rp.clone().multiplyScalar(0.5),
+        posB: rp.clone().multiplyScalar(-0.5),
+        velA: rv.clone().multiplyScalar(0.5),
+        velB: rv.clone().multiplyScalar(-0.5),
         distance: rp.length(),
         relSpeed: rv.length(),
         spinAngleA: THREE.MathUtils.lerp(a.spinA, b.spinA, frac),
-        spinAngleB: THREE.MathUtils.lerp(a.spinB, b.spinB, frac)
+        spinAngleB: THREE.MathUtils.lerp(a.spinB, b.spinB, frac),
+        omegaA: THREE.MathUtils.lerp(a.omegaA, b.omegaA, frac),
+        omegaB: THREE.MathUtils.lerp(a.omegaB, b.omegaB, frac),
+        omegaOrb: THREE.MathUtils.lerp(a.omegaOrb, b.omegaOrb, frac)
       };
     }
   }
@@ -425,12 +428,16 @@ export class CollisionPhysics {
     const relSpeed = THREE.MathUtils.lerp(s0.relSpeed, s1.relSpeed, frac);
     const spinAngleA = THREE.MathUtils.lerp(s0.spinAngleA, s1.spinAngleA, frac);
     const spinAngleB = THREE.MathUtils.lerp(s0.spinAngleB, s1.spinAngleB, frac);
+    const omegaA = THREE.MathUtils.lerp(s0.omegaA, s1.omegaA, frac);
+    const omegaB = THREE.MathUtils.lerp(s0.omegaB, s1.omegaB, frac);
+    const orbitalAngularVel = THREE.MathUtils.lerp(s0.omegaOrb, s1.omegaOrb, frac);
 
     const impactElapsed = simTime - this.impactTime;
     const angleRad = THREE.MathUtils.degToRad(this.params.impactAngleDeg);
     const obliquityFactor = Math.sin(angleRad);
+    const collisionPlaneNormal = new THREE.Vector3(0, 1, 0);
 
-    // Direction vectors between centers (stable even as distance approaches 0 during merger)
+    // Line-of-centers unit vectors
     const dirAToB = posB.clone().sub(posA);
     if (dirAToB.lengthSq() > 1e-4) {
       dirAToB.normalize();
@@ -439,104 +446,162 @@ export class CollisionPhysics {
     }
     const dirBToA = dirAToB.clone().negate();
 
-    // --- Phase & Dramatic Envelopes ---
-    // Fluid Roche limit onset ~4.8R, severe tidal breakup below 2.9R down to 2.0R contact
-    const preContactRoche = 1.0 - smoothstep(2.0, 5.2, distance);
-    const postContactRocheFade = 1.0 - smoothstep(0.0, 8.0, impactElapsed);
+    // Orbital tangent vector perpendicular to dirAToB in XZ plane (points in A's tangential motion direction!)
+    const orbitalTangentDir = dirAToB.clone().cross(collisionPlaneNormal);
+    if (orbitalTangentDir.lengthSq() > 1e-5) {
+      orbitalTangentDir.normalize();
+    } else {
+      orbitalTangentDir.set(0, 0, 1);
+    }
+
+    // --- Physically Grounded Tidal Lag Angle & Lagged Quadrupole Axes ---
+    // Viscoelastic planetary mantle lags/leads the companion by ~4°-13° depending on (omega_spin - omega_orb)
+    const preContactTideActive = smoothstep(5.5, 2.0, distance) * (1.0 - smoothstep(0.0, 5.0, impactElapsed));
+    const spinDiffA = omegaA - orbitalAngularVel;
+    const spinDiffB = omegaB - orbitalAngularVel;
+    const tidalLagA = clamp(spinDiffA * 0.42 + obliquityFactor * 0.14, -0.22, 0.22) * preContactTideActive;
+    const tidalLagB = clamp(spinDiffB * 0.42 + obliquityFactor * 0.14, -0.22, 0.22) * preContactTideActive;
+    const tidalLagRad = (tidalLagA + tidalLagB) * 0.5;
+
+    const tidalAxisA = dirAToB.clone().applyAxisAngle(collisionPlaneNormal, tidalLagA).normalize();
+    const tidalAxisB = dirBToA.clone().applyAxisAngle(collisionPlaneNormal, tidalLagB).normalize();
+
+    // S-curve Coriolis curvature factor for L1 atmospheric/plasma overflow stream
+    // Driven by orbital angular velocity + obliquity (+ gentle spin-frame shear even at 0° head-on)
+    const coriolisCurvature = clamp(
+      obliquityFactor * 0.85 + Math.abs(orbitalAngularVel) * 1.15 + 0.12,
+      0.12,
+      1.15
+    );
+
+    // --- Physically Grounded Phase Envelopes ---
+    // Roche proximity envelope: subtle onset at 4.6 R, strong through rigid/fluid Roche limit (2.44 R) to contact (2.0 R)
+    const preContactRoche = 1.0 - smoothstep(2.0, 4.7, distance);
+    const postContactRocheFade = 1.0 - smoothstep(0.0, 6.5, impactElapsed);
     const rocheFactor = clamp(preContactRoche * postContactRocheFade, 0, 1);
 
-    // Tidal stretch increases with 1/d^3, peaking right around contact then damping into merged oscillation
-    const invD3 = Math.pow(2.0 / Math.max(1.85, distance), 2.6);
-    const preStretch = clamp(invD3 * 0.42, 0, 0.44);
-    // Quadrupole ringing oscillation right after impact
+    // REALISTIC QUADRUPOLE TIDAL DEFORMATION (5% - 11% radial bulge via Y_2^0, ZERO cartoon egg stretching!)
+    // Exact Love-number scaling: deltaR / R = h2 * (R / d)^3, peaking at ~0.098 at d = 2.0 R (~10.5% with mild P3)
+    const invD3 = Math.pow(1.0 / Math.max(1.96, distance), 3.0);
+    // At d=6: 0.0036 (0.4%); d=3.5: 0.018 (1.8%); d=2.44 (Roche): 0.056 (5.6%); d=2.0 (contact): 0.098 (9.8%)
+    const preStretch = clamp(invD3 * 0.78, 0, 0.102);
+    // Damped quadrupole seismic ringing right after coalescence
     const postRing =
       impactElapsed > 0
-        ? Math.exp(-impactElapsed * 0.14) * 0.24 * Math.cos(impactElapsed * 1.6)
+        ? Math.exp(-impactElapsed * 0.16) * 0.065 * Math.cos(impactElapsed * 1.85)
         : 0;
     const tidalStretch =
       impactElapsed <= 0
         ? preStretch
-        : THREE.MathUtils.lerp(preStretch, Math.max(0, postRing), smoothstep(0, 6.0, impactElapsed));
+        : THREE.MathUtils.lerp(preStretch, postRing, smoothstep(0.0, 5.5, impactElapsed));
 
-    // Ionized plasma / atmosphere stripping bridge between facing Roche lobes
-    const bridgeRise = smootherstep(5.0, 2.55, distance);
-    const bridgeFade = 1.0 - smoothstep(0.2, 5.5, impactElapsed);
+    // Magnetospheric reconnection & auroral curtains ignite early (~6.8 R), blaze brightly at 3.8..2.1 R
+    const auroraRise = smootherstep(7.0, 3.0, distance);
+    const auroraFade = 1.0 - smoothstep(0.0, 4.2, impactElapsed);
+    const auroraIntensity = clamp(auroraRise * auroraFade, 0, 1);
+
+    // Rayleigh-scattered atmospheric Roche-lobe overflow & ionized plasma bridge (starts ~4.75 R, peaks ~2.4 R)
+    const bridgeRise = smootherstep(4.75, 2.55, distance);
+    const bridgeFade = 1.0 - smoothstep(0.15, 4.5, impactElapsed);
     const plasmaBridgeIntensity = clamp(bridgeRise * bridgeFade, 0, 1);
 
-    // Tectonic magma rifts open progressively during Phase 2 and explode wide on impact
-    const preRift = smootherstep(4.2, 2.05, distance) * 0.85;
-    const impactRiftBoost = smoothstep(-0.8, 3.5, impactElapsed);
+    // Progressive lithospheric crust fracturing & mantle upwelling (~3.75 R through Roche 2.44 R to 2.0 R)
+    const preRift = smootherstep(3.85, 2.02, distance) * 0.96;
+    const impactRiftBoost = smoothstep(-0.5, 2.8, impactElapsed);
     const riftIntensity = clamp(Math.max(preRift, impactRiftBoost), 0, 1);
 
-    // Blinding impact flash peaking sharply at first contact, then settling cleanly to expose the global shockwave
+    // Facing-side ocean tidal heaping, megatsunamis & flash-boiling steam plumes (~3.6 R -> contact)
+    const preBoil = smootherstep(3.65, 2.02, distance) * 0.92;
+    const impactBoil = smoothstep(-0.3, 1.8, impactElapsed) * (1.0 - smoothstep(8.0, 18.0, impactElapsed));
+    const oceanBoilFactor = clamp(Math.max(preBoil, impactBoil), 0, 1);
+
+    // Visible lithospheric crustal slab lift-off from sub-companion region toward L1 (~3.15 R -> contact)
+    const preLift = smootherstep(3.15, 2.04, distance);
+    const liftFade = 1.0 - smoothstep(0.1, 3.5, impactElapsed);
+    const crustLiftFactor = clamp(preLift * liftFade, 0, 1);
+
+    // Blinding hypervelocity impact flash peaking sharply right after contact (6500K+ blue-white)
     let impactFlash = 0;
-    if (impactElapsed > -0.3) {
-      const rise = smoothstep(-0.3, 0.55, impactElapsed);
-      const decayFast = Math.exp(-Math.max(0, impactElapsed - 0.45) * 0.92);
-      const decaySlow = 0.24 * Math.exp(-Math.max(0, impactElapsed - 0.7) * 0.16);
+    if (impactElapsed > -0.25) {
+      const rise = smoothstep(-0.25, 0.45, impactElapsed);
+      const decayFast = Math.exp(-Math.max(0, impactElapsed - 0.35) * 0.96);
+      const decaySlow = 0.22 * Math.exp(-Math.max(0, impactElapsed - 0.6) * 0.16);
       impactFlash = clamp(rise * (decayFast + decaySlow), 0, 1.15);
     }
 
-    // Global seismic & thermal shockwave propagating from 0 -> PI+0.6 across both worlds
+    // Supersonic global seismic fracture wave racing 0 -> PI across both globes!
     const shockwaveAngle =
       impactElapsed <= 0
         ? -0.25
-        : clamp(impactElapsed * 0.265 + 0.12 * Math.sqrt(Math.max(0, impactElapsed)), 0, Math.PI + 0.65);
+        : clamp(impactElapsed * 0.285 + 0.13 * Math.sqrt(Math.max(0, impactElapsed)), 0, Math.PI + 0.7);
 
-    // Superheated oceanic steam & silicate vapor mega-plumes
+    // Antipodal magma breakout erupts violently as converging spherical shockwave reaches PI (~9-12s post-impact)
+    const antipodalBreakout =
+      impactElapsed > 0
+        ? clamp(
+            smoothstep(2.65, 3.10, shockwaveAngle) * (1.0 - smoothstep(13.0, 23.0, impactElapsed)),
+            0,
+            1
+          )
+        : 0;
+
+    // Superheated oceanic steam & vaporized-silicate shock dome envelope
     const vaporPlumeIntensity =
-      impactElapsed <= -0.2
+      impactElapsed <= -0.15
         ? 0
         : clamp(
-            smoothstep(-0.2, 2.2, impactElapsed) * (1.0 - smoothstep(14.0, 32.0, impactElapsed)),
+            smoothstep(-0.15, 1.9, impactElapsed) * (1.0 - smoothstep(14.0, 31.0, impactElapsed)),
             0,
             1
           );
 
-    // Global surface melt progress -> Phase 4 molten proto-planet
-    const meltProgress = smootherstep(0.8, 16.5, impactElapsed);
-
-    // Coalescence: two planets merge seamlessly into unified volume-conserving proto-planet (R ≈ 1.26)
+    // Global mantle melting -> Phase IV molten synestia / proto-planet
+    const meltProgress = smootherstep(0.9, 16.5, impactElapsed);
     const coalescence = smootherstep(5.0, 20.0, impactElapsed);
-    // Volume of 2 equal spheres = 2 * (4/3 pi R^3) -> R_merged = 2^(1/3) ≈ 1.26
-    // Slight rotational oblateness handled in shader; radiusScaleA expands 1.0 -> 1.27
+
+    // Volume-conserving merged remnant radius: (2)^(1/3) ≈ 1.26
     const radiusScaleA = THREE.MathUtils.lerp(1.0, 1.27, coalescence);
-    // Planet B shrinks gently into the core of A as coalescence completes so there's zero z-fighting!
-    const radiusScaleB = THREE.MathUtils.lerp(1.0, 0.82, smoothstep(7.0, 19.5, impactElapsed));
-    const visibilityB = 1.0 - smoothstep(12.5, 19.0, impactElapsed);
+    const radiusScaleB = THREE.MathUtils.lerp(1.0, 0.80, smoothstep(7.0, 19.2, impactElapsed));
+    const visibilityB = 1.0 - smoothstep(12.2, 18.8, impactElapsed);
 
-    // Cooling crust plates forming across the convecting magma ocean in Phase 4
-    const coolingProgress = smootherstep(18.0, 48.0, impactElapsed);
+    const coolingProgress = smootherstep(18.5, 48.0, impactElapsed);
+    const debrisDiskIntensity = smootherstep(3.8, 21.0, impactElapsed);
 
-    // Incandescent debris ring / accretion disk visibility & intensity
-    const debrisDiskIntensity = smootherstep(4.0, 22.0, impactElapsed);
-
-    // Camera shake intensity: gentle rumble during close Roche approach, violent seismic slam at impact
-    const rocheRumble = smootherstep(3.0, 2.0, distance) * 0.14 * (1.0 - smoothstep(0, 2.0, impactElapsed));
+    // Camera seismic shake: deep Roche tremor + violent hypervelocity contact slam
+    const rocheRumble =
+      smootherstep(3.1, 2.0, distance) * 0.15 * (1.0 - smoothstep(0.0, 1.8, impactElapsed));
     const impactShake =
-      impactElapsed > -0.15
-        ? smoothstep(-0.15, 0.45, impactElapsed) * Math.exp(-Math.max(0, impactElapsed - 0.35) * 0.28)
+      impactElapsed > -0.12
+        ? smoothstep(-0.12, 0.38, impactElapsed) * Math.exp(-Math.max(0, impactElapsed - 0.3) * 0.28)
         : 0;
     const cameraShake = clamp(rocheRumble + impactShake, 0, 1);
 
-    // Auto-director cinematic bullet-time curve:
-    // Slows smoothly down to 0.24x across exact contact & shockwave expansion!
+    // Auto-director cinema time-dilation curve:
+    // 1. Subtle dramatic weight (0.58x) during intimate L1 bridge & fracturing close-up (distance 3.6 -> 2.35 R)
+    // 2. Accelerates smoothly back up right before contact so the final plunge hits with terrifying momentum!
+    // 3. Dramatic cinema slow-motion (0.22x) right through exact hypervelocity contact & shock dome expansion!
     let directorTimeScale = 1.0;
-    if (impactElapsed > -2.5 && impactElapsed < 9.5) {
-      const slowIn = smoothstep(-2.5, 0.3, impactElapsed);
-      const slowOut = 1.0 - smoothstep(3.2, 9.5, impactElapsed);
-      const slowWeight = slowIn * slowOut;
-      directorTimeScale = THREE.MathUtils.lerp(1.0, 0.28, slowWeight);
+    if (impactElapsed < -0.5 && distance < 3.85 && distance > 2.22) {
+      const rocheSlowIn = smoothstep(3.85, 3.15, distance);
+      const rocheSlowOut = smoothstep(2.22, 2.55, distance);
+      directorTimeScale = THREE.MathUtils.lerp(1.0, 0.56, rocheSlowIn * rocheSlowOut);
+    }
+    if (impactElapsed > -1.4 && impactElapsed < 9.2) {
+      const slowIn = smoothstep(-1.4, 0.18, impactElapsed);
+      const slowOut = 1.0 - smoothstep(3.4, 9.2, impactElapsed);
+      const impactSlow = THREE.MathUtils.lerp(1.0, 0.22, slowIn * slowOut);
+      directorTimeScale = Math.min(directorTimeScale, impactSlow);
     }
 
-    // Secondary impact flashes on molten proto-planet in Phase 4
+    // Secondary debris impact flashes on molten proto-planet in Phase 4
     const secondaryFlashes: SecondaryImpactFlash[] = [];
     for (let i = 0; i < this.secondaryFlashSeeds.length; i++) {
       const f = this.secondaryFlashSeeds[i];
       const dtF = simTime - f.time;
       if (dtF >= 0 && dtF <= f.duration) {
         const norm = dtF / f.duration;
-        const intensity = Math.sin(Math.min(1, norm * 4.0) * Math.PI * 0.5) * Math.pow(1.0 - norm, 1.8);
+        const intensity =
+          Math.sin(Math.min(1, norm * 4.0) * Math.PI * 0.5) * Math.pow(1.0 - norm, 1.8);
         secondaryFlashes.push({
           position: f.dir,
           intensity,
@@ -548,51 +613,53 @@ export class CollisionPhysics {
 
     // Determine Phase 1..4
     let phase: CollisionPhase = 1;
-    let phaseTitle = 'PHASE I · DEEP-SPACE APPROACH';
+    let phaseTitle = 'PHASE I · DEEP-SPACE CONVERGENCE';
     if (simTime >= this.postImpactTime) {
       phase = 4;
-      phaseTitle = 'PHASE IV · MOLTEN PROTO-PLANET & ACCRETION RING';
-    } else if (simTime >= this.impactTime - 0.4) {
+      phaseTitle = 'PHASE IV · MOLTEN SYNESTIA & KEPLERIAN RING';
+    } else if (simTime >= this.impactTime - 0.35) {
       phase = 3;
-      phaseTitle = 'PHASE III · CATACLYSMIC IMPACT & SHOCKWAVE';
+      phaseTitle = 'PHASE III · HYPERVELOCITY IMPACT & SEISMIC WAVE';
     } else if (simTime >= this.rocheStartTime) {
       phase = 2;
-      phaseTitle = 'PHASE II · ROCHE LIMIT & TIDAL DISRUPTION';
+      phaseTitle = 'PHASE II · ROCHE LIMIT & TIDAL STRIPPING';
     }
 
-    // Real physical telemetry
+    // --- Real Astrophysical Telemetry ---
     const distanceKm = Math.max(0, distance * EARTH_RADIUS_KM);
     const relSpeedKms =
       impactElapsed < 0
         ? relSpeed * V_SIM_TO_KMS
         : Math.max(0.2, this.impactRelSpeedKms * Math.exp(-impactElapsed * 0.18));
 
-    // Tidal acceleration at sub-companion surface point: a_tidal = 2 * G * M * R / d^3 (in Earth g)
-    const effectiveDist = Math.max(1.85, distance);
+    // Exact sub-companion differential tidal gravity in Earth g:
+    // a_tidal / g = 1 / (d - R_bulged)^2 - 1 / d^2  (approaches ~0.95g at contact -> literal Roche crustal lift-off!)
+    const effDist = Math.max(2.0, distance);
+    const bulgedR = 1.0 + preStretch;
+    const exactTidalG =
+      1.0 / Math.pow(Math.max(0.92, effDist - bulgedR), 2.0) - 1.0 / (effDist * effDist);
     const tidalStressG =
       impactElapsed < 12
-        ? (2.0 / Math.pow(effectiveDist, 3)) * (1.0 - smoothstep(4.0, 14.0, impactElapsed))
+        ? exactTidalG * (1.0 - smoothstep(3.5, 13.0, impactElapsed))
         : 0;
 
-    // Peak surface/plasma temperature in Kelvin
+    // Physically consistent peak temperature in Kelvin
     let peakTempK = 288;
     if (impactElapsed < 0) {
-      // Tectonic rift magma heating up to ~1,750 K + plasma bridge ionization
-      peakTempK = 288 + preRift * 1550 + plasmaBridgeIntensity * 1400;
+      // Magma upwelling in tectonic rifts (~1,550 K) + L1 shocked ionized gas (~3,400 K)
+      peakTempK = 288 + preRift * 1450 + plasmaBridgeIntensity * 1850;
     } else {
-      // Impact shock plasma peaks at ~14,500 K, cooling to ~3,400 K magma ocean -> ~1,950 K crusting
-      const flashTemp = 12800 * Math.exp(-impactElapsed * 0.24);
-      const magmaTemp = THREE.MathUtils.lerp(3800, 1850, coolingProgress);
+      // Hypervelocity shock vapor plasma peaks ~14,000 K, cooling to ~3,600 K magma ocean -> ~1,800 K crusting
+      const flashTemp = 12200 * Math.exp(-impactElapsed * 0.25);
+      const magmaTemp = THREE.MathUtils.lerp(3700, 1780, coolingProgress);
       peakTempK = Math.max(magmaTemp, 2100 + flashTemp);
     }
 
-    // Energy released ramps during impact shock dissipation
     const energyReleasedJ =
       impactElapsed <= 0
-        ? this.collisionEnergyJ * 0.008 * preRift
-        : this.collisionEnergyJ * smootherstep(0.0, 4.5, impactElapsed);
+        ? this.collisionEnergyJ * (0.004 * preRift + 0.006 * crustLiftFactor)
+        : this.collisionEnergyJ * smootherstep(0.0, 4.2, impactElapsed);
 
-    // Impact contact point follows COM origin (with subtle offset if planets are still slightly separated)
     const impactPointWorld = posA.clone().add(posB).multiplyScalar(0.5);
 
     return {
@@ -617,22 +684,32 @@ export class CollisionPhysics {
       visibilityB,
       dirAToB,
       dirBToA,
+      tidalAxisA,
+      tidalAxisB,
+      tidalLagRad,
+      orbitalTangentDir,
+      orbitalAngularVel,
+      coriolisCurvature,
       distance,
       relSpeed,
       impactPointWorld,
       impactNormalA: this.impactNormalACached.clone(),
       impactNormalB: this.impactNormalBCached.clone(),
       impactTangent: this.impactTangentCached.clone(),
-      collisionPlaneNormal: new THREE.Vector3(0, 1, 0),
+      collisionPlaneNormal,
       angularMomentumDir: 1,
       obliquityFactor,
       rocheFactor,
       tidalStretch,
       plasmaBridgeIntensity,
       riftIntensity,
+      oceanBoilFactor,
+      auroraIntensity,
+      crustLiftFactor,
       impactElapsed,
       impactFlash,
       shockwaveAngle,
+      antipodalBreakout,
       vaporPlumeIntensity,
       meltProgress,
       coalescence,

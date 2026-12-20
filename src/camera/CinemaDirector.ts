@@ -18,9 +18,12 @@ function smoothstep(edge0: number, edge1: number, x: number): number {
 
 /**
  * Choreographed Cinema Auto-Director + Smooth Interactive OrbitControls.
- * Drives 5 seamless filmic shots across the 4 phases (with dynamic FOV breathing
- * and physically damped impact shockwave camera shake) while allowing instant
- * interactive mouse/touch takeover and 6 dedicated camera presets.
+ * Drives 5 weighty, IMAX-grade shots across all 4 astrophysical phases:
+ *   1. Grand Deep-Space Establishing (both detailed Earths against Milky Way)
+ *   2. Sweeping Orbital Parallax & Gravitational Acceleration
+ *   3. Intimate L1 S-Curved Roche Bridge, Fracturing Continents & Lifting Slabs Skim
+ *   4. Wide-Angle Hypervelocity Impact, Slow-Mo Shock Dome & Global Seismic Wave
+ *   5. Sweeping Orbital Pull-Back Over Molten Synestia & Multi-Scale Keplerian Ring
  */
 export class CinemaDirector {
   public readonly camera: THREE.PerspectiveCamera;
@@ -29,11 +32,11 @@ export class CinemaDirector {
   public mode: CameraPresetId = 'director';
   public onModeChange?: (mode: CameraPresetId) => void;
 
-  private readonly desiredPos = new THREE.Vector3(0, 6, 22);
+  private readonly desiredPos = new THREE.Vector3(0, 6, 20);
   private readonly desiredTarget = new THREE.Vector3(0, 0, 0);
-  private desiredFov = 42;
+  private desiredFov = 41;
 
-  private readonly baseCamPos = new THREE.Vector3(0, 6, 22);
+  private readonly baseCamPos = new THREE.Vector3(0, 6, 20);
   private readonly baseTarget = new THREE.Vector3(0, 0, 0);
   private readonly shakeOffset = new THREE.Vector3();
   private readonly lastShotIdx = { value: -1 };
@@ -50,10 +53,9 @@ export class CinemaDirector {
     this.controls.minDistance = 1.65;
     this.controls.maxDistance = 85.0;
 
-    // If user drags/zooms while Auto-Director or a dynamic preset is running, smoothly hand off to free orbit
     this.controls.addEventListener('start', () => {
       if (this.mode === 'director') {
-        this.mode = 'wide'; // switch out of auto-director into manual free orbit
+        this.mode = 'wide';
         this.onModeChange?.(this.mode);
       }
     });
@@ -62,13 +64,20 @@ export class CinemaDirector {
   public setPreset(preset: CameraPresetId, snap?: SimulationSnapshot): void {
     this.mode = preset;
     this.onModeChange?.(preset);
-    if (snap && preset !== 'director') {
-      this.applyStaticPreset(preset, snap);
+    if (snap) {
+      if (preset === 'director') {
+        this.snapToCurrentShot(snap);
+      } else {
+        this.applyStaticPreset(preset, snap);
+      }
     }
   }
 
   public snapToCurrentShot(snap: SimulationSnapshot): void {
-    if (this.mode !== 'director') return;
+    if (this.mode !== 'director') {
+      this.applyStaticPreset(this.mode, snap);
+      return;
+    }
     this.computeDirectorShot(snap);
     this.baseCamPos.copy(this.desiredPos);
     this.baseTarget.copy(this.desiredTarget);
@@ -82,37 +91,52 @@ export class CinemaDirector {
 
   private applyStaticPreset(preset: CameraPresetId, snap: SimulationSnapshot): void {
     const mid = snap.posA.clone().add(snap.posB).multiplyScalar(0.5);
-    const sep = Math.max(2.5, snap.distance);
+    const sep = Math.max(2.4, snap.distance);
+    const axis = snap.dirAToB;
+    const side = snap.orbitalTangentDir;
 
     switch (preset) {
       case 'wide':
         this.desiredTarget.copy(mid);
-        this.desiredPos.set(mid.x - sep * 0.2, Math.max(5.5, sep * 0.34), Math.max(13.5, sep * 1.15));
-        this.desiredFov = 42;
+        this.desiredPos
+          .copy(mid)
+          .addScaledVector(side, Math.max(11.5, sep * 1.15))
+          .addScaledVector(axis, -sep * 0.28)
+          .add(new THREE.Vector3(0, Math.max(4.0, sep * 0.28), 0));
+        this.desiredFov = 41;
         break;
       case 'terminator':
-        // Intimate low orbital view across Earth A's twilight city-lights terminator toward Earth B
-        this.desiredTarget.copy(snap.posA).lerp(snap.posB, 0.25);
-        this.desiredPos.copy(snap.posA).add(new THREE.Vector3(-1.85, 0.78, -2.05));
-        this.desiredFov = 38;
+        this.desiredTarget.copy(snap.posA).lerp(snap.posB, 0.34).add(new THREE.Vector3(0, 0.2, 0));
+        this.desiredPos
+          .copy(snap.posA)
+          .addScaledVector(axis, -2.15)
+          .addScaledVector(side, -1.65)
+          .add(new THREE.Vector3(0, 1.18, 0));
+        this.desiredFov = 39;
         break;
       case 'roche':
-        // Dramatic close-up framing the L1 plasma bridge & elongating worlds
+        // Elevated oblique close-up showcasing the S-curved L1 bridge, cracking continents & lifting slabs!
         this.desiredTarget.copy(mid);
-        this.desiredPos.copy(mid).add(new THREE.Vector3(0.45, 0.85, Math.max(3.6, sep * 1.12)));
+        this.desiredPos
+          .copy(mid)
+          .addScaledVector(side, Math.max(3.4, sep * 1.05))
+          .addScaledVector(axis, 0.45)
+          .add(new THREE.Vector3(0, 1.45, 0));
         this.desiredFov = 40;
         break;
       case 'impact':
-        // Low-angle rim shot beside the collision contact horizon
         this.desiredTarget.copy(snap.impactPointWorld);
-        this.desiredPos.copy(snap.impactPointWorld).add(new THREE.Vector3(1.8, 1.35, 4.65));
+        this.desiredPos
+          .copy(snap.impactPointWorld)
+          .addScaledVector(side, 4.85)
+          .addScaledVector(axis, 1.65)
+          .add(new THREE.Vector3(0, 1.65, 0));
         this.desiredFov = 46;
         break;
       case 'ring':
-        // Sweeping elevated hero view overlooking the molten proto-planet & accretion disk
         this.desiredTarget.copy(mid);
-        this.desiredPos.copy(mid).add(new THREE.Vector3(3.8, 6.4, 11.2));
-        this.desiredFov = 44;
+        this.desiredPos.copy(mid).add(new THREE.Vector3(3.8, 6.2, 11.4));
+        this.desiredFov = 43;
         break;
       default:
         return;
@@ -127,107 +151,104 @@ export class CinemaDirector {
 
   /**
    * Computes the choreographed 5-shot filmic sequence directly from SimulationSnapshot.
-   * Returns the current shot caption for the cinema HUD.
    */
   private computeDirectorShot(snap: SimulationSnapshot): ShotCaption {
     const t = snap.simTime;
     const mid = snap.posA.clone().add(snap.posB).multiplyScalar(0.5);
-    const axis = snap.dirAToB.clone();
-    // Side vector perpendicular to line of centers in horizontal plane
-    const side = new THREE.Vector3(-axis.z, 0, axis.x).normalize();
+    const axis = snap.dirAToB;
+    const side = snap.orbitalTangentDir;
 
-    const tShot1End = snap.rocheStartTime * 0.48;
-    const tShot2End = snap.rocheStartTime + 1.0;
-    const tShot3End = snap.impactTime - 1.8;
+    const tShot1End = snap.rocheStartTime * 0.44;
+    const tShot2End = snap.rocheStartTime + 0.5;
+    const tShot3End = snap.impactTime - 1.45;
     const tShot4End = snap.postImpactTime - 1.5;
 
     if (t < tShot1End) {
-      // SHOT 1: Deep-Space Wide Diagonal Establishing Shot framing BOTH Earths clearly across the Milky Way
+      // SHOT 1: Grand Deep-Space Establishing Shot — Both detailed Earths framed against the Milky Way
       const u = clamp(t / Math.max(0.1, tShot1End), 0, 1);
       const su = smoothstep(0, 1, u);
-      const dollyDist = THREE.MathUtils.lerp(22.5, 16.5, su);
-      // Diagonal 3/4 cosmic vista keeps both Earth A (left-mid) and Earth B (upper-center-right) clear of HUD edges!
-      const panAngle = THREE.MathUtils.lerp(-0.62, -0.34, su);
-      const elev = THREE.MathUtils.lerp(3.6, 2.2, su);
+      const dollyDist = THREE.MathUtils.lerp(18.2, 14.2, su);
+      const panAngle = THREE.MathUtils.lerp(-0.56, -0.30, su);
+      const elev = THREE.MathUtils.lerp(3.1, 2.0, su);
 
-      this.desiredTarget.copy(mid).addScaledVector(axis, 1.25);
+      this.desiredTarget.copy(mid).addScaledVector(axis, 0.85);
       this.desiredPos
         .copy(mid)
         .addScaledVector(side, Math.cos(panAngle) * dollyDist)
         .addScaledVector(axis, Math.sin(panAngle) * dollyDist)
         .add(new THREE.Vector3(0, elev, 0));
-      this.desiredFov = 42;
+      this.desiredFov = 41;
       this.lastShotIdx.value = 0;
 
       return {
         shotLabel: 'SHOT 01 · DEEP-SPACE ESTABLISHING',
-        description: 'Two terrestrial worlds converging across deep space under mutual gravity'
+        description: 'Two terrestrial worlds locked in mutual Newtonian gravity across the Milky Way'
       };
     }
 
     if (t < tShot2End) {
-      // SHOT 2: Rule-of-Thirds Orbital Terminator Flyby — Earth A's city-lit limb foreground, Earth B looming ahead!
+      // SHOT 2: Sweeping Orbital Parallax as Newtonian 1/r^2 Acceleration Kicks In & Aurorae Ignite
       const u = clamp((t - tShot1End) / Math.max(0.1, tShot2End - tShot1End), 0, 1);
       const su = smoothstep(0, 1, u);
 
-      // Aim slightly past Earth A's upper-right horizon straight toward approaching Earth B!
-      const aimTowardB = THREE.MathUtils.lerp(0.28, 0.56, su);
+      const aimTowardB = THREE.MathUtils.lerp(0.26, 0.54, su);
       this.desiredTarget
         .copy(snap.posA)
         .lerp(snap.posB, aimTowardB)
-        .add(new THREE.Vector3(0, 0.35, 0));
+        .add(new THREE.Vector3(0, 0.24, 0));
 
-      // Offset cleanly above and behind Earth A's dark/twilight limb so Earth B rises majestically above the horizon!
-      const flyBack = THREE.MathUtils.lerp(-2.45, -1.95, su);
-      const flySide = THREE.MathUtils.lerp(-1.90, -0.85, su);
-      const flyY = THREE.MathUtils.lerp(1.42, 1.15, su);
+      const flyBack = THREE.MathUtils.lerp(-2.55, -2.05, su);
+      const flySide = THREE.MathUtils.lerp(-1.95, 1.15, su);
+      const flyY = THREE.MathUtils.lerp(1.48, 1.05, su);
 
       this.desiredPos
         .copy(snap.posA)
         .addScaledVector(axis, flyBack)
         .addScaledVector(side, flySide)
         .add(new THREE.Vector3(0, flyY, 0));
-      this.desiredFov = THREE.MathUtils.lerp(40, 42, su);
+      this.desiredFov = THREE.MathUtils.lerp(39.5, 42.0, su);
       this.lastShotIdx.value = 1;
 
       return {
-        shotLabel: 'SHOT 02 · ORBITAL TERMINATOR FLYBY',
-        description: 'Skimming Earth Prime’s twilight horizon as its twin looms ever closer'
+        shotLabel: 'SHOT 02 · GRAVITATIONAL INSPIRAL PARALLAX',
+        description: 'Exponential 1/r² acceleration curves both worlds inward as magnetospheres ignite'
       };
     }
 
     if (t < tShot3End) {
-      // SHOT 3: Roche Limit Plasma-Bridge Close-Up framing both stretched worlds + luminous ionized bridge
+      // SHOT 3: Dramatic Close-Up Skimming the S-Curved L1 Overflow Bridge, Cracking Continents & Lifting Slabs!
       const u = clamp((t - tShot2End) / Math.max(0.1, tShot3End - tShot2End), 0, 1);
       const su = smoothstep(0, 1, u);
 
-      const orbitAng = THREE.MathUtils.lerp(0.32, -0.26, su);
-      const zoomDist = THREE.MathUtils.lerp(Math.max(5.8, snap.distance * 1.32), 4.95, su);
-      const yLift = THREE.MathUtils.lerp(1.25, 0.65, su);
+      // Sweeps gracefully from a slightly elevated oblique angle (revealing the Coriolis S-curve clearly!)
+      // down into a thrilling skim past the fracturing sub-companion calderas and lifting crustal plates!
+      const orbitAng = THREE.MathUtils.lerp(0.36, -0.32, su);
+      const zoomDist = THREE.MathUtils.lerp(Math.max(4.6, snap.distance * 1.16), 3.95, su);
+      const yLift = THREE.MathUtils.lerp(1.75, 0.92, su);
 
-      this.desiredTarget.copy(mid).addScaledVector(axis, 0.35);
+      this.desiredTarget.copy(mid).addScaledVector(axis, THREE.MathUtils.lerp(0.22, -0.08, su));
       this.desiredPos
         .copy(mid)
         .addScaledVector(side, Math.cos(orbitAng) * zoomDist)
         .addScaledVector(axis, Math.sin(orbitAng) * zoomDist)
         .add(new THREE.Vector3(0, yLift, 0));
-      this.desiredFov = THREE.MathUtils.lerp(42, 44, su);
+      this.desiredFov = THREE.MathUtils.lerp(40.5, 43.5, su);
       this.lastShotIdx.value = 2;
 
       return {
-        shotLabel: 'SHOT 03 · ROCHE LIMIT & PLASMA BRIDGE',
-        description: 'Tidal forces tear magma rifts across continents and strip an ionized atmospheric bridge'
+        shotLabel: 'SHOT 03 · ROCHE L1 OVERFLOW & CRUSTAL RIFTING',
+        description: 'Coriolis-curved atmospheric overflow, magma rifts, boiling seas, and lifting lithospheric slabs'
       };
     }
 
     if (t < tShot4End) {
-      // SHOT 4: Bullet-Time Slow-Motion Impact & Global Shockwave Sweep (framed clearly outside the blast core!)
+      // SHOT 4: Jaw-Dropping Wide-Angle Hypervelocity Impact, Slow-Mo Shock Dome & Seismic Fracture Wave
       const u = clamp((t - tShot3End) / Math.max(0.1, tShot4End - tShot3End), 0, 1);
       const su = smoothstep(0, 1, u);
 
-      const sweepAng = THREE.MathUtils.lerp(-0.28, 0.92, su);
-      const dist = THREE.MathUtils.lerp(5.55, 8.75, su);
-      const yElev = THREE.MathUtils.lerp(1.45, 3.05, su);
+      const sweepAng = THREE.MathUtils.lerp(-0.34, 0.96, su);
+      const dist = THREE.MathUtils.lerp(5.25, 8.95, su);
+      const yElev = THREE.MathUtils.lerp(1.42, 3.25, su);
 
       this.desiredTarget.copy(snap.impactPointWorld);
       this.desiredPos
@@ -235,22 +256,22 @@ export class CinemaDirector {
         .addScaledVector(side, Math.cos(sweepAng) * dist)
         .addScaledVector(axis, Math.sin(sweepAng) * dist)
         .add(new THREE.Vector3(0, yElev, 0));
-      this.desiredFov = THREE.MathUtils.lerp(45, 47, Math.sin(u * Math.PI));
+      this.desiredFov = THREE.MathUtils.lerp(45.0, 48.0, Math.sin(u * Math.PI));
       this.lastShotIdx.value = 3;
 
       return {
-        shotLabel: 'SHOT 04 · BULLET-TIME IMPACT SHOCKWAVE',
-        description: 'Cataclysmic contact unleashes a global thermal shockwave and hypervelocity ejecta curtain'
+        shotLabel: 'SHOT 04 · HYPERVELOCITY IMPACT & SHOCK DOME',
+        description: 'Bullet-time contact unleashes a vaporized-silicate shock dome and global seismic wave'
       };
     }
 
-    // SHOT 5: Sweeping Ascending Pull-Back Over the Molten Proto-Planet & Incandescent Accretion Disk
+    // SHOT 5: Sweeping Orbital Pull-Back Around the Incandescent Synestia & Multi-Scale Keplerian Ring
     const u = clamp((t - tShot4End) / Math.max(0.1, snap.totalDuration - tShot4End), 0, 1);
     const su = smoothstep(0, 1, u);
 
-    const orbitAngle = THREE.MathUtils.lerp(0.92, 2.55, u);
-    const radius = THREE.MathUtils.lerp(7.2, 13.8, su);
-    const height = THREE.MathUtils.lerp(2.45, 6.45, su);
+    const orbitAngle = THREE.MathUtils.lerp(0.96, 2.65, u);
+    const radius = THREE.MathUtils.lerp(7.35, 14.0, su);
+    const height = THREE.MathUtils.lerp(2.55, 6.65, su);
 
     this.desiredTarget.copy(mid);
     this.desiredPos.set(
@@ -258,12 +279,12 @@ export class CinemaDirector {
       mid.y + height,
       mid.z + Math.sin(orbitAngle) * radius
     );
-    this.desiredFov = THREE.MathUtils.lerp(46, 42, su);
+    this.desiredFov = THREE.MathUtils.lerp(45.5, 41.5, su);
     this.lastShotIdx.value = 4;
 
     return {
-      shotLabel: 'SHOT 05 · PROTO-PLANET & ACCRETION RING',
-      description: 'A coalescing magma ocean world emerges inside a swirling incandescent debris ring'
+      shotLabel: 'SHOT 05 · SYNESTIA & KEPLERIAN DEBRIS RING',
+      description: 'An oblate molten synestia coalesces inside glowing silicate dust and proto-lunar ringlets'
     };
   }
 
@@ -284,14 +305,12 @@ export class CinemaDirector {
       const cutOccurred = prevShot !== -1 && prevShot !== this.lastShotIdx.value;
 
       if (!this.snappedOnce || isScrubbing || cutOccurred) {
-        // Crisp cinema cut between major shot beats (and instant framing on timeline scrub)
         this.baseCamPos.copy(this.desiredPos);
         this.baseTarget.copy(this.desiredTarget);
         this.camera.fov = this.desiredFov;
         this.camera.updateProjectionMatrix();
         this.snappedOnce = true;
       } else {
-        // Silky critically damped tracking within each shot
         const damp = 1.0 - Math.exp(-dtReal * 4.5);
         this.baseCamPos.lerp(this.desiredPos, damp);
         this.baseTarget.lerp(this.desiredTarget, damp);
@@ -299,7 +318,6 @@ export class CinemaDirector {
         this.camera.updateProjectionMatrix();
       }
 
-      // Apply organic multi-octave shockwave camera shake during Roche stress & Impact!
       if (snap.cameraShake > 0.004) {
         const amp = snap.cameraShake * 0.16;
         const sx =
@@ -321,7 +339,6 @@ export class CinemaDirector {
       this.camera.lookAt(this.baseTarget);
       this.controls.update();
     } else {
-      // Smooth interactive user OrbitControls + subtle shockwave shake feedback
       this.controls.update();
       if (snap.cameraShake > 0.02) {
         const amp = snap.cameraShake * 0.055;

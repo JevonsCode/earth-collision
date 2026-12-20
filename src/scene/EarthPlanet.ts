@@ -11,10 +11,10 @@ import {
 import { QualityConfig, SimulationSnapshot } from '../types';
 
 /**
- * Multi-layered physically inspired planetary entity:
- * 1. Deformable crust/ocean/city/magma surface sphere
- * 2. Counter-drifting volumetric-style cloud & steam mega-plume layer
- * 3. Raymarched Rayleigh & Mie atmospheric scattering halo shell
+ * Multi-layered physically grounded planetary entity:
+ * 1. Quadrupole-deformable crust/ocean/city/fracturing-magma surface sphere
+ * 2. 3D-advected super-cyclonic cloud & flash-boiling ocean steam plume deck
+ * 3. Quadrupole-matched raymarched Rayleigh/Mie scattering + limb refraction + auroral reconnection halo
  */
 export class EarthPlanet {
   public readonly group = new THREE.Group();
@@ -29,6 +29,8 @@ export class EarthPlanet {
   private readonly isPlanetA: boolean;
   private readonly invRotQuat = new THREE.Quaternion();
   private readonly tmpVec = new THREE.Vector3();
+  private readonly tmpVec2 = new THREE.Vector3();
+  private readonly tmpUp = new THREE.Vector3();
   private readonly tmpEuler = new THREE.Euler();
 
   constructor(
@@ -40,8 +42,12 @@ export class EarthPlanet {
     this.isPlanetA = isPlanetA;
 
     const geo = new THREE.SphereGeometry(1.0, quality.sphereSegmentsW, quality.sphereSegmentsH);
-    const cloudGeo = new THREE.SphereGeometry(1.0, Math.floor(quality.sphereSegmentsW * 0.75), Math.floor(quality.sphereSegmentsH * 0.75));
-    const atmoGeo = new THREE.SphereGeometry(1.0, 72, 48);
+    const cloudGeo = new THREE.SphereGeometry(
+      1.0,
+      Math.floor(quality.sphereSegmentsW * 0.78),
+      Math.floor(quality.sphereSegmentsH * 0.78)
+    );
+    const atmoGeo = new THREE.SphereGeometry(1.0, 80, 52);
 
     const secondaryFlashes = [
       new THREE.Vector4(0, 1, 0, 0),
@@ -53,7 +59,7 @@ export class EarthPlanet {
     this.surfaceMat = new THREE.ShaderMaterial({
       vertexShader: PLANET_SURFACE_VERT,
       fragmentShader: PLANET_SURFACE_FRAG,
-      transparent: !isPlanetA, // Planet B fades cleanly as it coalesces inside merged proto-planet A
+      transparent: !isPlanetA,
       depthWrite: true,
       uniforms: {
         uAlbedoMap: { value: textures.albedoMap },
@@ -62,15 +68,19 @@ export class EarthPlanet {
         uCloudMap: { value: textures.cloudMap },
         uSunDir: { value: sunDir.clone().normalize() },
         uDirToOtherLocal: { value: new THREE.Vector3(1, 0, 0) },
+        uTidalAxisLocal: { value: new THREE.Vector3(1, 0, 0) },
         uImpactNormalLocal: { value: new THREE.Vector3(1, 0, 0) },
         uImpactPointWorld: { value: new THREE.Vector3() },
         uCompanionPosWorld: { value: new THREE.Vector3() },
         uTidalStretch: { value: 0 },
         uRocheFactor: { value: 0 },
         uRiftIntensity: { value: 0 },
+        uOceanBoil: { value: 0 },
+        uCrustLift: { value: 0 },
         uImpactElapsed: { value: -50 },
         uImpactFlash: { value: 0 },
         uShockwaveAngle: { value: -0.25 },
+        uAntipodalBreakout: { value: 0 },
         uMeltProgress: { value: 0 },
         uCoalescence: { value: 0 },
         uCoolingProgress: { value: 0 },
@@ -93,13 +103,18 @@ export class EarthPlanet {
         uDataMap: { value: textures.dataMap },
         uSunDir: { value: sunDir.clone().normalize() },
         uDirToOtherLocal: { value: new THREE.Vector3(1, 0, 0) },
+        uTidalAxisLocal: { value: new THREE.Vector3(1, 0, 0) },
         uImpactNormalLocal: { value: new THREE.Vector3(1, 0, 0) },
         uTidalStretch: { value: 0 },
         uRocheFactor: { value: 0 },
         uRiftIntensity: { value: 0 },
+        uOceanBoil: { value: 0 },
+        uCrustLift: { value: 0 },
+        uCoriolisSign: { value: isPlanetA ? 1.0 : -1.0 },
         uImpactElapsed: { value: -50 },
         uImpactFlash: { value: 0 },
         uShockwaveAngle: { value: -0.25 },
+        uAntipodalBreakout: { value: 0 },
         uMeltProgress: { value: 0 },
         uCoalescence: { value: 0 },
         uObliquity: { value: 0.3 },
@@ -122,13 +137,21 @@ export class EarthPlanet {
         uPlanetRadius: { value: 1.0 },
         uSunDir: { value: sunDir.clone().normalize() },
         uDirToOtherLocal: { value: new THREE.Vector3(1, 0, 0) },
+        uTidalAxisLocal: { value: new THREE.Vector3(1, 0, 0) },
         uDirToOtherWorld: { value: new THREE.Vector3(1, 0, 0) },
+        uTidalAxisWorld: { value: new THREE.Vector3(1, 0, 0) },
+        uPlanetUpWorld: { value: new THREE.Vector3(0, 1, 0) },
         uImpactNormalLocal: { value: new THREE.Vector3(1, 0, 0) },
         uTidalStretch: { value: 0 },
         uRocheFactor: { value: 0 },
+        uRiftIntensity: { value: 0 },
+        uOceanBoil: { value: 0 },
+        uCrustLift: { value: 0 },
+        uAuroraIntensity: { value: 0 },
         uImpactElapsed: { value: -50 },
         uImpactFlash: { value: 0 },
         uShockwaveAngle: { value: -0.25 },
+        uAntipodalBreakout: { value: 0 },
         uMeltProgress: { value: 0 },
         uCoalescence: { value: 0 },
         uCoolingProgress: { value: 0 },
@@ -173,33 +196,43 @@ export class EarthPlanet {
     this.group.position.copy(pos);
     this.group.scale.setScalar(scale);
 
-    // Tilt axial obliquity then spin around planetary axis (smoothly align spin axis with collision normal on merger)
-    const effectiveTilt = tilt * (1.0 - snap.coalescence * 0.82);
+    // Axial obliquity + diurnal spin (smoothly aligning spin axis with orbital angular momentum on merger)
+    const effectiveTilt = tilt * (1.0 - snap.coalescence * 0.84);
     this.tmpEuler.set(effectiveTilt * 0.45, spin, effectiveTilt, 'ZXY');
     this.group.quaternion.setFromEuler(this.tmpEuler);
     this.invRotQuat.copy(this.group.quaternion).invert();
 
-    // Transform world companion direction & impact site normal into planet local frame
+    // Transform world companion direction, lagged tidal axis & impact site normal into local frame
     const dirWorld = this.isPlanetA ? snap.dirAToB : snap.dirBToA;
     const dirLocal = this.tmpVec.copy(dirWorld).applyQuaternion(this.invRotQuat).normalize().clone();
 
+    const tidalWorld = this.isPlanetA ? snap.tidalAxisA : snap.tidalAxisB;
+    const tidalLocal = this.tmpVec2.copy(tidalWorld).applyQuaternion(this.invRotQuat).normalize().clone();
+
     const impNormWorld = this.isPlanetA ? snap.impactNormalA : snap.impactNormalB;
     const impNormLocal = this.tmpVec.copy(impNormWorld).applyQuaternion(this.invRotQuat).normalize().clone();
+
+    // World-space planetary spin/dipole north pole for auroral ovals
+    this.tmpUp.set(0, 1, 0).applyQuaternion(this.group.quaternion).normalize();
 
     const cloudOffset = visualTime * (this.isPlanetA ? 0.0055 : -0.0048);
 
     // Update Surface uniforms
     const su = this.surfaceMat.uniforms;
     su.uDirToOtherLocal.value.copy(dirLocal);
+    su.uTidalAxisLocal.value.copy(tidalLocal);
     su.uImpactNormalLocal.value.copy(impNormLocal);
     su.uImpactPointWorld.value.copy(snap.impactPointWorld);
     su.uCompanionPosWorld.value.copy(otherPos);
     su.uTidalStretch.value = snap.tidalStretch;
     su.uRocheFactor.value = snap.rocheFactor;
     su.uRiftIntensity.value = snap.riftIntensity;
+    su.uOceanBoil.value = snap.oceanBoilFactor;
+    su.uCrustLift.value = snap.crustLiftFactor;
     su.uImpactElapsed.value = snap.impactElapsed;
     su.uImpactFlash.value = snap.impactFlash;
     su.uShockwaveAngle.value = snap.shockwaveAngle;
+    su.uAntipodalBreakout.value = snap.antipodalBreakout;
     su.uMeltProgress.value = snap.meltProgress;
     su.uCoalescence.value = snap.coalescence;
     su.uCoolingProgress.value = snap.coolingProgress;
@@ -208,7 +241,7 @@ export class EarthPlanet {
     su.uCloudOffset.value = cloudOffset;
     su.uOpacity.value = opacity;
 
-    // Secondary impact flashes on merged molten proto-planet
+    // Secondary impact flashes on merged molten synestia
     const flashes = su.uSecondaryFlashes.value as THREE.Vector4[];
     const radii = su.uSecondaryRadii.value as number[];
     for (let i = 0; i < 4; i++) {
@@ -226,13 +259,17 @@ export class EarthPlanet {
     // Update Cloud uniforms
     const cu = this.cloudsMat.uniforms;
     cu.uDirToOtherLocal.value.copy(dirLocal);
+    cu.uTidalAxisLocal.value.copy(tidalLocal);
     cu.uImpactNormalLocal.value.copy(impNormLocal);
     cu.uTidalStretch.value = snap.tidalStretch;
     cu.uRocheFactor.value = snap.rocheFactor;
     cu.uRiftIntensity.value = snap.riftIntensity;
+    cu.uOceanBoil.value = snap.oceanBoilFactor;
+    cu.uCrustLift.value = snap.crustLiftFactor;
     cu.uImpactElapsed.value = snap.impactElapsed;
     cu.uImpactFlash.value = snap.impactFlash;
     cu.uShockwaveAngle.value = snap.shockwaveAngle;
+    cu.uAntipodalBreakout.value = snap.antipodalBreakout;
     cu.uMeltProgress.value = snap.meltProgress;
     cu.uCoalescence.value = snap.coalescence;
     cu.uObliquity.value = snap.obliquityFactor;
@@ -245,13 +282,21 @@ export class EarthPlanet {
     au.uPlanetCenter.value.copy(pos);
     au.uPlanetRadius.value = scale;
     au.uDirToOtherLocal.value.copy(dirLocal);
+    au.uTidalAxisLocal.value.copy(tidalLocal);
     au.uDirToOtherWorld.value.copy(dirWorld);
+    au.uTidalAxisWorld.value.copy(tidalWorld);
+    au.uPlanetUpWorld.value.copy(this.tmpUp);
     au.uImpactNormalLocal.value.copy(impNormLocal);
     au.uTidalStretch.value = snap.tidalStretch;
     au.uRocheFactor.value = snap.rocheFactor;
+    au.uRiftIntensity.value = snap.riftIntensity;
+    au.uOceanBoil.value = snap.oceanBoilFactor;
+    au.uCrustLift.value = snap.crustLiftFactor;
+    au.uAuroraIntensity.value = snap.auroraIntensity;
     au.uImpactElapsed.value = snap.impactElapsed;
     au.uImpactFlash.value = snap.impactFlash;
     au.uShockwaveAngle.value = snap.shockwaveAngle;
+    au.uAntipodalBreakout.value = snap.antipodalBreakout;
     au.uMeltProgress.value = snap.meltProgress;
     au.uCoalescence.value = snap.coalescence;
     au.uCoolingProgress.value = snap.coolingProgress;

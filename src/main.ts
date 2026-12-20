@@ -15,6 +15,7 @@ import {
 import { EarthPlanet } from './scene/EarthPlanet';
 import { SpaceEnvironment } from './effects/SpaceEnvironment';
 import { PlasmaBridge } from './effects/PlasmaBridge';
+import { CrustalDebris } from './effects/CrustalDebris';
 import { ImpactEffects } from './effects/ImpactEffects';
 import { GPGPUParticles } from './particles/GPGPUParticles';
 import { CinemaComposer } from './postprocessing/CinemaComposer';
@@ -22,6 +23,58 @@ import { CinemaDirector } from './camera/CinemaDirector';
 import { ProceduralAudio } from './audio/ProceduralAudio';
 import { VideoExporter } from './export/VideoExporter';
 import { HudController } from './ui/HudController';
+
+interface InitialQueryOptions {
+  simTime: number | null;
+  paused: boolean | null;
+  hudVisible: boolean | null;
+  preset: CameraPresetId | null;
+  speedKms: number | null;
+  angleDeg: number | null;
+  quality: QualityPresetId | null;
+}
+
+function parseQueryOptions(): InitialQueryOptions {
+  const sp = new URLSearchParams(window.location.search);
+
+  const parseNum = (key: string): number | null => {
+    const raw = sp.get(key);
+    if (raw === null || raw.trim() === '') return null;
+    const v = Number(raw);
+    return Number.isFinite(v) ? v : null;
+  };
+
+  const parseBool = (key: string): boolean | null => {
+    const raw = sp.get(key);
+    if (raw === null) return null;
+    const lower = raw.trim().toLowerCase();
+    if (lower === '1' || lower === 'true' || lower === 'yes') return true;
+    if (lower === '0' || lower === 'false' || lower === 'no') return false;
+    return null;
+  };
+
+  const presetRaw = sp.get('preset')?.trim().toLowerCase() ?? '';
+  const validPresets: CameraPresetId[] = ['director', 'wide', 'terminator', 'roche', 'impact', 'ring'];
+  const preset = validPresets.includes(presetRaw as CameraPresetId)
+    ? (presetRaw as CameraPresetId)
+    : null;
+
+  const qualityRaw = sp.get('quality')?.trim().toLowerCase() ?? '';
+  const validQualities: QualityPresetId[] = ['medium', 'high', 'ultra'];
+  const quality = validQualities.includes(qualityRaw as QualityPresetId)
+    ? (qualityRaw as QualityPresetId)
+    : null;
+
+  return {
+    simTime: parseNum('t'),
+    paused: parseBool('paused'),
+    hudVisible: parseBool('hud'),
+    preset,
+    speedKms: parseNum('speed'),
+    angleDeg: parseNum('angle'),
+    quality
+  };
+}
 
 /**
  * TERRACIDE — Two Earths Colliding
@@ -39,6 +92,7 @@ class EarthCollisionApp {
   private readonly audio: ProceduralAudio;
   private readonly exporter: VideoExporter;
   private readonly hud: HudController;
+  private readonly queryOpts: InitialQueryOptions;
 
   private quality: QualityConfig = QUALITY_PRESETS.ultra;
   private assets: ProceduralAssetBundle | null = null;
@@ -46,6 +100,7 @@ class EarthCollisionApp {
   private earthA: EarthPlanet | null = null;
   private earthB: EarthPlanet | null = null;
   private plasmaBridge: PlasmaBridge | null = null;
+  private crustalDebris: CrustalDebris | null = null;
   private impactEffects: ImpactEffects | null = null;
   private particles: GPGPUParticles | null = null;
   private composer: CinemaComposer | null = null;
@@ -65,6 +120,7 @@ class EarthCollisionApp {
   private fpsSmooth = 60;
 
   constructor() {
+    this.queryOpts = parseQueryOptions();
     this.canvas = document.getElementById('sim-canvas') as HTMLCanvasElement;
 
     this.renderer = new THREE.WebGLRenderer({
@@ -84,15 +140,22 @@ class EarthCollisionApp {
     this.scene.background = new THREE.Color(0x000000);
 
     this.camera = new THREE.PerspectiveCamera(
-      42,
+      41,
       window.innerWidth / Math.max(1, window.innerHeight),
       0.08,
       700
     );
 
+    const initSpeed = this.queryOpts.speedKms !== null
+      ? THREE.MathUtils.clamp(this.queryOpts.speedKms, 1, 24)
+      : 3.5;
+    const initAngle = this.queryOpts.angleDeg !== null
+      ? THREE.MathUtils.clamp(this.queryOpts.angleDeg, 0, 55)
+      : 22;
+
     this.physics = new CollisionPhysics({
-      approachSpeedKms: 8.0,
-      impactAngleDeg: 18
+      approachSpeedKms: initSpeed,
+      impactAngleDeg: initAngle
     });
 
     this.director = new CinemaDirector(this.camera, this.canvas);
@@ -111,6 +174,7 @@ class EarthCollisionApp {
         this.particles?.requestReseed();
         const snap = this.physics.sample(0);
         this.director.snapToCurrentShot(snap);
+        this.composer?.snapExposure(snap);
       },
       onScrubStart: () => {
         this.isScrubbing = true;
@@ -146,6 +210,21 @@ class EarthCollisionApp {
       onToggleRecord: () => this.exporter.toggle()
     });
 
+    this.hud.syncPhysicsInputs(initSpeed, initAngle);
+
+    // Apply optional deterministic query parameters only when explicitly provided in URL
+    if (this.queryOpts.simTime !== null) {
+      this.simTime = THREE.MathUtils.clamp(this.queryOpts.simTime, 0, this.physics.totalDuration);
+      this.visualTime = this.simTime;
+    }
+    if (this.queryOpts.paused !== null) {
+      this.isPlaying = !this.queryOpts.paused;
+      this.hud.setPlayingState(this.isPlaying);
+    }
+    if (this.queryOpts.hudVisible !== null) {
+      this.hud.setHudVisible(this.queryOpts.hudVisible, false);
+    }
+
     this.director.onModeChange = (mode) => {
       this.hud.setCameraPresetUI(mode);
     };
@@ -156,9 +235,9 @@ class EarthCollisionApp {
 
     window.addEventListener('resize', () => this.handleResize());
 
-    // Pick initial quality preset (defaults to RTX 5070 Ti Ultra when GPU supports 4K textures!)
     const maxTexSize = this.renderer.capabilities.maxTextureSize;
-    const initialQuality: QualityPresetId = maxTexSize >= 4096 ? 'ultra' : 'medium';
+    const defaultQuality: QualityPresetId = maxTexSize >= 4096 ? 'ultra' : 'medium';
+    const initialQuality = this.queryOpts.quality ?? defaultQuality;
     this.hud.setQualityUI(initialQuality);
 
     void this.initScene(initialQuality);
@@ -174,7 +253,6 @@ class EarthCollisionApp {
     this.renderer.setPixelRatio(pixelRatio);
     this.renderer.setSize(window.innerWidth, window.innerHeight, false);
 
-    // Dispose any prior GPU resources cleanly when switching quality preset
     this.disposeSceneObjects();
 
     // 1. Bake 100% offline procedural 4K Earth & Milky Way textures directly on GPU
@@ -190,17 +268,19 @@ class EarthCollisionApp {
     this.spaceEnv = new SpaceEnvironment(this.assets.skyMap, this.quality, this.sunDirection);
     this.scene.add(this.spaceEnv.group);
 
-    // 3. Two Multi-Layered Custom-Shader Earths
-    this.hud.setLoading(true, 88, 'Compiling Planetary Crust, Cloud & Rayleigh Shaders...');
+    // 3. Two Multi-Layered Physically Deformable Custom-Shader Earths
+    this.hud.setLoading(true, 88, 'Compiling Quadrupole Crust, Cyclone Cloud & Auroral Shaders...');
     await this.yieldFrame();
     this.earthA = new EarthPlanet(true, this.assets.planetA, this.quality, this.sunDirection);
     this.earthB = new EarthPlanet(false, this.assets.planetB, this.quality, this.sunDirection);
     this.scene.add(this.earthA.group, this.earthB.group);
 
-    // 4. Phase 2 Roche Ionized Plasma Bridge & Phase 3/4 Impact/Accretion Effects
-    this.plasmaBridge = new PlasmaBridge();
+    // 4. Phase II S-Curved Roche Overflow Bridge, 3D Crustal Slabs & Phase III/IV Volumetric Impact/Synestia
+    const slabCount = this.quality.id === 'ultra' ? 540 : this.quality.id === 'high' ? 400 : 260;
+    this.plasmaBridge = new PlasmaBridge(this.sunDirection);
+    this.crustalDebris = new CrustalDebris(this.sunDirection, slabCount);
     this.impactEffects = new ImpactEffects();
-    this.scene.add(this.plasmaBridge.group, this.impactEffects.group);
+    this.scene.add(this.plasmaBridge.group, this.crustalDebris.mesh, this.impactEffects.group);
 
     // 5. GPGPU Floating-Point Particle Physics System (65K – 160K GPU particles!)
     const kCount = Math.round((this.quality.particleTexSize ** 2) / 1000);
@@ -214,9 +294,15 @@ class EarthCollisionApp {
     await this.yieldFrame();
     this.composer = new CinemaComposer(this.renderer, this.scene, this.camera, this.quality);
 
-    // Pre-warm shaders & frame Shot 01 immediately
+    // Pre-warm shaders & snap camera/exposure deterministically to initial timestamp
     const initialSnap = this.physics.sample(this.simTime);
-    this.director.snapToCurrentShot(initialSnap);
+    if (this.queryOpts.preset) {
+      this.director.setPreset(this.queryOpts.preset, initialSnap);
+    } else {
+      this.director.snapToCurrentShot(initialSnap);
+    }
+    this.composer.snapExposure(initialSnap);
+    this.particles.requestReseed();
     this.updateScene(initialSnap, 0.016);
     this.composer.updateAndRender(initialSnap, 0.016, this.visualTime);
 
@@ -259,6 +345,11 @@ class EarthCollisionApp {
       this.plasmaBridge.dispose();
       this.plasmaBridge = null;
     }
+    if (this.crustalDebris) {
+      this.scene.remove(this.crustalDebris.mesh);
+      this.crustalDebris.dispose();
+      this.crustalDebris = null;
+    }
     if (this.impactEffects) {
       this.scene.remove(this.impactEffects.group);
       this.impactEffects.dispose();
@@ -299,6 +390,7 @@ class EarthCollisionApp {
     this.earthA?.update(snap, this.visualTime);
     this.earthB?.update(snap, this.visualTime);
     this.plasmaBridge?.update(snap, this.visualTime);
+    this.crustalDebris?.update(snap, this.visualTime);
     this.impactEffects?.update(snap, this.visualTime);
     this.particles?.update(snap, this.visualTime, pr, viewH);
 
@@ -331,7 +423,6 @@ class EarthCollisionApp {
     const instantFps = 1.0 / dtReal;
     this.fpsSmooth = this.fpsSmooth * 0.92 + instantFps * 0.08;
 
-    // Sample current snapshot to obtain auto-director bullet-time dilation factor
     const preSnap = this.physics.sample(this.simTime);
     const effectiveTimeScale =
       this.director.mode === 'director'
@@ -341,15 +432,15 @@ class EarthCollisionApp {
     if (this.isPlaying && !this.isScrubbing) {
       this.simTime += dtReal * effectiveTimeScale;
       if (this.simTime >= this.physics.totalDuration) {
-        // Loop seamlessly back to deep-space approach for continuous cinema playback
         this.simTime = 0;
         this.particles?.requestReseed();
         const restartSnap = this.physics.sample(0);
         this.director.snapToCurrentShot(restartSnap);
+        this.composer.snapExposure(restartSnap);
       }
       this.visualTime += dtReal * Math.max(0.18, effectiveTimeScale);
-    } else if (!this.isScrubbing) {
-      // Subtle living shimmer on stars/corona even when paused
+    } else if (!this.isScrubbing && this.queryOpts.paused !== true) {
+      // Subtle living shimmer on stars/corona when user pauses interactively
       this.visualTime += dtReal * 0.08;
     }
 
@@ -359,7 +450,6 @@ class EarthCollisionApp {
   }
 }
 
-// Launch experience
 window.addEventListener('DOMContentLoaded', () => {
   new EarthCollisionApp();
 });

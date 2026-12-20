@@ -90,6 +90,7 @@ export class HudController {
   private drawerOpen = true;
   private isDraggingScrubber = false;
   private hintTimer: number | null = null;
+  private lastMilestones = { roche: 32.0, impact: 44.5, post: 64.5, total: 95.0 };
 
   constructor(callbacks: HudCallbacks) {
     this.cb = callbacks;
@@ -143,19 +144,31 @@ export class HudController {
       : 'REC 60FPS';
   }
 
-  public toggleHud(): void {
-    this.hudVisible = !this.hudVisible;
+  public syncPhysicsInputs(approachSpeedKms: number, impactAngleDeg: number): void {
+    this.sliderSpeed.value = approachSpeedKms.toFixed(1);
+    this.valSpeed.textContent = `${approachSpeedKms.toFixed(1)} km/s`;
+    this.sliderAngle.value = String(Math.round(impactAngleDeg));
+    this.valAngle.textContent = `${Math.round(impactAngleDeg)}°`;
+  }
+
+  public setHudVisible(visible: boolean, showHint = true): void {
+    this.hudVisible = visible;
     this.hudRoot.classList.toggle('hud-hidden', !this.hudVisible);
 
-    if (!this.hudVisible) {
+    if (!this.hudVisible && showHint) {
       this.hudHiddenHint.classList.add('visible');
       if (this.hintTimer) window.clearTimeout(this.hintTimer);
       this.hintTimer = window.setTimeout(() => {
         this.hudHiddenHint.classList.remove('visible');
       }, 3200);
     } else {
+      if (this.hintTimer) window.clearTimeout(this.hintTimer);
       this.hudHiddenHint.classList.remove('visible');
     }
+  }
+
+  public toggleHud(): void {
+    this.setHudVisible(!this.hudVisible, true);
   }
 
   public toggleDrawer(): void {
@@ -192,6 +205,11 @@ export class HudController {
     this.captionDesc.textContent = caption.description;
 
     // Timeline markers & progress
+    this.lastMilestones.roche = snap.rocheStartTime;
+    this.lastMilestones.impact = snap.impactTime;
+    this.lastMilestones.post = snap.postImpactTime;
+    this.lastMilestones.total = snap.totalDuration;
+
     const pct = snap.progress * 100;
     this.scrubberProgress.style.width = `${pct.toFixed(3)}%`;
     this.scrubberThumb.style.left = `${pct.toFixed(3)}%`;
@@ -285,15 +303,29 @@ export class HudController {
       });
     }
 
-    // Phase quick-jump chips above scrubber
-    for (const chip of this.phaseJumpChips) {
+    // Phase quick-jump chips above scrubber (dynamically aligned to live physical phase timestamps!)
+    this.phaseJumpChips.forEach((chip, idx) => {
       chip.addEventListener('click', () => {
-        const p = parseFloat(chip.dataset.jump || '0');
+        const m = this.lastMilestones;
+        let targetSec = 2.0;
+        if (idx === 0) {
+          targetSec = 1.5;
+        } else if (idx === 1) {
+          // Deep Roche showcase (S-curved L1 bridge, fracturing continents & lifting slabs!)
+          targetSec = m.roche + (m.impact - m.roche) * 0.66;
+        } else if (idx === 2) {
+          // Right at hypervelocity contact & expanding shock dome
+          targetSec = m.impact + 0.85;
+        } else {
+          // Phase IV molten synestia & Keplerian debris ring
+          targetSec = m.post + 8.5;
+        }
+        const p = Math.max(0, Math.min(1, targetSec / Math.max(1, m.total)));
         this.cb.onScrubStart();
         this.cb.onScrubMove(p);
         this.cb.onScrubEnd();
       });
-    }
+    });
 
     // Smooth pointer-captured timeline scrubbing
     const calcProgress = (clientX: number): number => {

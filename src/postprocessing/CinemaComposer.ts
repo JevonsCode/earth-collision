@@ -177,15 +177,24 @@ export class CinemaComposer {
     this.finishPass.uniforms.uResolution.value.set(width * pixelRatio, height * pixelRatio);
   }
 
+  private computeTargetExposure(snap: SimulationSnapshot): number {
+    return (
+      1.04 -
+      Math.min(0.48, snap.impactFlash * 0.40) -
+      snap.plasmaBridgeIntensity * 0.05 +
+      snap.coolingProgress * 0.08
+    );
+  }
+
+  public snapExposure(snap: SimulationSnapshot): void {
+    this.currentExposure = this.computeTargetExposure(snap);
+  }
+
   public updateAndRender(snap: SimulationSnapshot, dtReal: number, visualTime: number): void {
     // Dynamic Cinema Auto-Exposure Adaptation:
     // Smoothly stops down aperture during the blinding impact flash to reveal fiery detail inside the blast,
     // then gently opens up again in Phase 4 as the molten proto-planet cools!
-    const targetExposure =
-      1.04 -
-      Math.min(0.48, snap.impactFlash * 0.40) -
-      snap.plasmaBridgeIntensity * 0.06 +
-      snap.coolingProgress * 0.08;
+    const targetExposure = this.computeTargetExposure(snap);
 
     const adaptRate = targetExposure < this.currentExposure ? 8.5 : 2.2;
     this.currentExposure += (targetExposure - this.currentExposure) * Math.min(1, dtReal * adaptRate);
