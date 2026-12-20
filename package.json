@@ -1,0 +1,20 @@
+{
+  "name": "earth-collision-cinema",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Cinema-grade real-time 3D Two Earths Colliding simulation with custom GLSL shaders, GPGPU particle physics, and HDR post-processing",
+  "scripts": {
+    "dev": "vite --host",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview --host"
+  },
+  "dependencies": {
+    "three": "^0.175.0"
+  },
+  "devDependencies": {
+    "@types/three": "^0.175.0",
+    "typescript": "^5.8.2",
+    "vite": "^6.2.5"
+  }
+}
